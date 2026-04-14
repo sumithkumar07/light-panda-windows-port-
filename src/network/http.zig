@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const posix = std.posix;
+const builtin = @import("builtin");
 
 const Config = @import("../Config.zig");
 const libcurl = @import("../sys/libcurl.zig");
@@ -257,7 +258,7 @@ fn opensocketCallback(
         @intCast(address.socktype),
         @intCast(address.protocol),
     ) catch return libcurl.CURL_SOCKET_BAD;
-    return fd;
+    return if (builtin.os.tag == .windows) @intFromPtr(fd) else fd;
 }
 
 pub const Connection = struct {

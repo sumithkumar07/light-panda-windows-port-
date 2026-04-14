@@ -19,9 +19,6 @@
 mod sink;
 mod types;
 
-#[cfg(debug_assertions)]
-#[global_allocator]
-static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use std::cell::Cell;
 use std::os::raw::{c_uchar, c_void};
@@ -536,26 +533,6 @@ pub extern "C" fn html5ever_attribute_iterator_count(c_iter: *const c_void) -> u
     return iter.vec.len();
 }
 
-#[cfg(debug_assertions)]
-#[repr(C)]
-pub struct Memory {
-    pub resident: usize,
-    pub allocated: usize,
-}
-
-#[cfg(debug_assertions)]
-#[no_mangle]
-pub extern "C" fn html5ever_get_memory_usage() -> Memory {
-    use tikv_jemalloc_ctl::{epoch, stats};
-
-    // many statistics are cached and only updated when the epoch is advanced.
-    drop(epoch::advance());
-
-    Memory {
-        resident: stats::resident::read().unwrap_or(0),
-        allocated: stats::allocated::read().unwrap_or(0),
-    }
-}
 
 // Streaming parser API
 // The Parser type from html5ever implements TendrilSink and supports streaming

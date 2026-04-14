@@ -534,19 +534,30 @@ pub const TimestampMode = enum {
     monotonic,
 };
 pub fn timestamp(comptime mode: TimestampMode) u64 {
-    if (comptime is_posix == false or mode == .clock) {
-        return @intCast(std.time.timestamp());
+    if (comptime is_posix) {
+        if (mode == .clock) return @intCast(std.time.timestamp());
+        const ts = timespec();
+        return @intCast(ts.sec);
     }
-    const ts = timespec();
-    return @intCast(ts.sec);
+    return @intCast(std.time.timestamp());
 }
 
 pub fn milliTimestamp(comptime mode: TimestampMode) u64 {
-    if (comptime is_posix == false or mode == .clock) {
-        return @intCast(std.time.milliTimestamp());
+    if (comptime is_posix) {
+        if (mode == .clock) return @intCast(std.time.milliTimestamp());
+        const ts = timespec();
+        return @as(u64, @intCast(ts.sec)) * 1000 + @as(u64, @intCast(@divTrunc(ts.nsec, 1_000_000)));
     }
-    const ts = timespec();
-    return @as(u64, @intCast(ts.sec)) * 1000 + @as(u64, @intCast(@divTrunc(ts.nsec, 1_000_000)));
+    return @intCast(std.time.milliTimestamp());
+}
+
+pub fn microTimestamp(comptime mode: TimestampMode) u64 {
+    if (comptime is_posix) {
+        if (mode == .clock) return @intCast(std.time.microTimestamp());
+        const ts = timespec();
+        return @as(u64, @intCast(ts.sec)) * 1_000_000 + @as(u64, @intCast(@divTrunc(ts.nsec, 1_000)));
+    }
+    return @intCast(std.time.microTimestamp());
 }
 
 pub fn timespec() posix.timespec {

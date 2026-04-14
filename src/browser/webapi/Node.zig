@@ -662,11 +662,11 @@ pub fn format(self: *Node, writer: *std.Io.Writer) !void {
     // return @import("../dump.zig").deep(self, .{}, writer);
     return switch (self._type) {
         .cdata => |cd| cd.format(writer),
-        .element => |el| writer.print("{f}", .{el}),
+        .element => |el| writer.print("{}", .{el}),
         .document => writer.writeAll("<document>"),
         .document_type => writer.writeAll("<doctype>"),
         .document_fragment => writer.writeAll("<document_fragment>"),
-        .attribute => |attr| writer.print("{f}", .{attr}),
+        .attribute => |attr| writer.print("{}", .{attr}),
     };
 }
 

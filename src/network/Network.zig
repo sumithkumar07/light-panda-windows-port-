@@ -21,6 +21,7 @@ const log = @import("../log.zig");
 const builtin = @import("builtin");
 const net = std.net;
 const posix = std.posix;
+const compat = @import("compat.zig");
 const Allocator = std.mem.Allocator;
 
 const lp = @import("lightpanda");
@@ -70,8 +71,8 @@ ws_mutex: std.Thread.Mutex = .{},
 pollfds: []posix.pollfd,
 listener: ?Listener = null,
 
-// Wakeup pipe: workers write to [1], main thread polls [0]
-wakeup_pipe: [2]posix.fd_t = .{ -1, -1 },
+// Wakeup mechanism
+wakeup: compat.Wakeup,
 
 shutdown: std.atomic.Value(bool) = .init(false),
 
@@ -220,14 +221,16 @@ pub fn init(allocator: Allocator, app: *App, config: *const Config) !Network {
     globalInit(allocator);
     errdefer globalDeinit();
 
-    const pipe = try posix.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+    var wakeup = try compat.Wakeup.init();
+    errdefer wakeup.deinit();
 
     // 0 is wakeup, 1 is listener, rest for curl fds
     const pollfds = try allocator.alloc(posix.pollfd, PSEUDO_POLLFDS + config.httpMaxConcurrent());
     errdefer allocator.free(pollfds);
 
-    @memset(pollfds, .{ .fd = -1, .events = 0, .revents = 0 });
-    pollfds[0] = .{ .fd = pipe[0], .events = posix.POLL.IN, .revents = 0 };
+    const invalid_fd = if (builtin.os.tag == .windows) std.os.windows.ws2_32.INVALID_SOCKET else -1;
+    @memset(pollfds, .{ .fd = invalid_fd, .events = 0, .revents = 0 });
+    pollfds[0] = .{ .fd = @ptrCast(wakeup.readerFd()), .events = posix.POLL.IN, .revents = 0 };
 
     var ca_blob: ?http.Blob = null;
     if (config.tlsVerifyHost()) {
@@ -289,7 +292,7 @@ pub fn init(allocator: Allocator, app: *App, config: *const Config) !Network {
         .ca_blob = ca_blob,
 
         .pollfds = pollfds,
-        .wakeup_pipe = pipe,
+        .wakeup = wakeup,
 
         .available = available,
         .connections = connections,
@@ -312,12 +315,7 @@ pub fn deinit(self: *Network) void {
         libcurl.curl_multi_cleanup(multi) catch {};
     }
 
-    for (&self.wakeup_pipe) |*fd| {
-        if (fd.* >= 0) {
-            posix.close(fd.*);
-            fd.* = -1;
-        }
-    }
+    self.wakeup.deinit();
 
     self.allocator.free(self.pollfds);
 
@@ -405,7 +403,6 @@ pub fn fireTicks(self: *Network) void {
 }
 
 pub fn run(self: *Network) void {
-    var drain_buf: [64]u8 = undefined;
     var running_handles: c_int = 0;
 
     const poll_fd = &self.pollfds[0];
@@ -418,14 +415,15 @@ pub fn run(self: *Network) void {
     while (true) {
         self.drainQueue();
 
+        var fd_count: u32 = 0;
         if (self.multi) |multi| {
             // Kickstart newly added handles (DNS/connect) so that
             // curl registers its sockets before we poll.
             libcurl.curl_multi_perform(multi, &running_handles) catch |err| {
-                lp.log.err(.app, "curl perform", .{ .err = err });
+                log.err(.app, "curl perform", .{ .err = err });
             };
 
-            self.preparePollFds(multi);
+            fd_count = self.preparePollFds(multi);
         }
 
         // for ontick to work, you need to wake up periodically
@@ -443,16 +441,16 @@ pub fn run(self: *Network) void {
             break :blk @min(min_timeout, curl_timeout);
         };
 
-        _ = posix.poll(self.pollfds, timeout) catch |err| {
-            lp.log.err(.app, "poll", .{ .err = err });
+        const poll_count = PSEUDO_POLLFDS + fd_count;
+        _ = posix.poll(self.pollfds[0..poll_count], timeout) catch |err| {
+            log.err(.app, "poll", .{ .err = err });
             continue;
         };
 
         // check wakeup pipe
         if (poll_fd.revents != 0) {
             poll_fd.revents = 0;
-            while (true)
-                _ = posix.read(self.wakeup_pipe[0], &drain_buf) catch break;
+            self.wakeup.drain();
         }
 
         // accept new connections
@@ -503,7 +501,7 @@ pub fn submitRequest(self: *Network, conn: *http.Connection) void {
 }
 
 fn wakeupPoll(self: *Network) void {
-    _ = posix.write(self.wakeup_pipe[1], &.{1}) catch {};
+    self.wakeup.notify();
 }
 
 fn drainQueue(self: *Network) void {
@@ -551,7 +549,8 @@ fn acceptConnections(self: *Network) void {
             switch (err) {
                 error.WouldBlock => break,
                 error.SocketNotListening => {
-                    self.pollfds[1] = .{ .fd = -1, .events = 0, .revents = 0 };
+                    const invalid_fd = if (builtin.os.tag == .windows) std.os.windows.ws2_32.INVALID_SOCKET else -1;
+                    self.pollfds[1] = .{ .fd = invalid_fd, .events = 0, .revents = 0 };
                     self.listener = null;
                     return;
                 },
@@ -570,15 +569,33 @@ fn acceptConnections(self: *Network) void {
     }
 }
 
-fn preparePollFds(self: *Network, multi: *libcurl.CurlM) void {
-    const curl_fds = self.pollfds[PSEUDO_POLLFDS..];
-    @memset(curl_fds, .{ .fd = -1, .events = 0, .revents = 0 });
+fn preparePollFds(self: *Network, multi: *libcurl.CurlM) u32 {
+    const invalid_fd = if (builtin.os.tag == .windows) std.os.windows.ws2_32.INVALID_SOCKET else -1;
+    @memset(self.pollfds[PSEUDO_POLLFDS..], .{ .fd = invalid_fd, .events = 0, .revents = 0 });
 
     var fd_count: c_uint = 0;
-    const wait_fds: []libcurl.CurlWaitFd = @ptrCast(curl_fds);
-    libcurl.curl_multi_waitfds(multi, wait_fds, &fd_count) catch |err| {
-        lp.log.err(.app, "curl waitfds", .{ .err = err });
+    var wait_fds: [64]libcurl.CurlWaitFd = undefined;
+    libcurl.curl_multi_waitfds(multi, wait_fds[0..], &fd_count) catch |err| {
+        log.err(.app, "curl waitfds", .{ .err = err });
+        return 0;
     };
+
+    const count: u32 = @intCast(@min(fd_count, wait_fds.len));
+    for (0..count) |i| {
+        const wfd = wait_fds[i];
+        var events: i16 = 0;
+        if (wfd.events.pollin) events |= posix.POLL.IN;
+        if (wfd.events.pollpri) events |= posix.POLL.PRI;
+        if (wfd.events.pollout) events |= posix.POLL.OUT;
+
+        self.pollfds[PSEUDO_POLLFDS + i] = .{
+            .fd = @ptrFromInt(wfd.fd),
+            .events = events,
+            .revents = 0,
+        };
+    }
+
+    return count;
 }
 
 fn getCurlTimeout(self: *Network) i32 {
@@ -608,18 +625,6 @@ fn processCompletions(self: *Network, multi: *libcurl.CurlM) void {
 
         libcurl.curl_multi_remove_handle(multi, easy) catch {};
         self.releaseConnection(conn);
-    }
-}
-
-comptime {
-    if (@sizeOf(posix.pollfd) != @sizeOf(libcurl.CurlWaitFd)) {
-        @compileError("pollfd and CurlWaitFd size mismatch");
-    }
-    if (@offsetOf(posix.pollfd, "fd") != @offsetOf(libcurl.CurlWaitFd, "fd") or
-        @offsetOf(posix.pollfd, "events") != @offsetOf(libcurl.CurlWaitFd, "events") or
-        @offsetOf(posix.pollfd, "revents") != @offsetOf(libcurl.CurlWaitFd, "revents"))
-    {
-        @compileError("pollfd and CurlWaitFd layout mismatch");
     }
 }
 

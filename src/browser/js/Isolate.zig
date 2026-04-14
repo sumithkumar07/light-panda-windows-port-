@@ -52,7 +52,7 @@ pub const MemoryPressureLevel = enum(u32) {
 };
 
 pub fn memoryPressureNotification(self: Isolate, level: MemoryPressureLevel) void {
-    v8.v8__Isolate__MemoryPressureNotification(self.handle, @intFromEnum(level));
+    v8.v8__Isolate__MemoryPressureNotification(self.handle, @as(c_int, @intCast(@intFromEnum(level))));
 }
 
 pub fn notifyContextDisposed(self: Isolate) void {

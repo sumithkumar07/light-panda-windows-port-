@@ -11,6 +11,7 @@ var panic_level: usize = 0;
 
 // Locked to avoid interleaving panic messages from multiple threads.
 var panic_mutex = std.Thread.Mutex{};
+const is_posix = builtin.os.tag != .windows;
 
 // overwrite's Zig default panic handler
 pub fn panic(msg: []const u8, _: ?*std.builtin.StackTrace, begin_addr: ?usize) noreturn {
@@ -129,6 +130,8 @@ fn report(reason: []const u8, begin_addr: usize, args: anytype) !void {
         url[0 .. url.len - 1 :0],
     };
 
+    if (comptime !is_posix) return;
+
     const result = std.c.fork();
     switch (result) {
         0 => {
@@ -143,6 +146,7 @@ fn report(reason: []const u8, begin_addr: usize, args: anytype) !void {
 }
 
 fn curlPath(buf: []u8) ?usize {
+    if (comptime !is_posix) return null;
     const path = std.posix.getenv("PATH") orelse return null;
     var it = std.mem.tokenizeScalar(u8, path, std.fs.path.delimiter);
 

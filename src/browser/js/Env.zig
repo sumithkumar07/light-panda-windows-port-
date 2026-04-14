@@ -128,7 +128,7 @@ pub fn init(app: *App, opts: InitOpts) !Env {
     errdefer isolate.deinit();
     const isolate_handle = isolate.handle;
 
-    v8.v8__Isolate__SetHostImportModuleDynamicallyCallback(isolate_handle, Context.dynamicModuleCallback);
+    v8.v8__Isolate__SetHostImportModuleDynamicallyCallback(isolate_handle, @ptrCast(&Context.dynamicModuleCallback));
     v8.v8__Isolate__SetPromiseRejectCallback(isolate_handle, promiseRejectCallback);
     v8.v8__Isolate__SetMicrotasksPolicy(isolate_handle, v8.kExplicit);
     v8.v8__Isolate__SetFatalErrorHandler(isolate_handle, fatalCallback);

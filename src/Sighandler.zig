@@ -22,6 +22,8 @@
 //! The structure does not clear the memory allocated in the arena,
 //! clear the entire arena when exiting the program.
 const std = @import("std");
+const builtin = @import("builtin");
+const is_posix = builtin.os.tag != .windows;
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const lp = @import("lightpanda");
@@ -32,7 +34,7 @@ const SigHandler = @This();
 
 arena: Allocator,
 
-sigset: std.posix.sigset_t = undefined,
+sigset: if (is_posix) std.posix.sigset_t else u32 = undefined,
 handle_thread: ?std.Thread = null,
 
 attempt: u32 = 0,
@@ -44,6 +46,8 @@ pub const Listener = struct {
 };
 
 pub fn install(self: *SigHandler) !void {
+    if (comptime !is_posix) return;
+
     // Block SIGINT and SIGTERM for the current thread and all created from it
     self.sigset = std.posix.sigemptyset();
     std.posix.sigaddset(&self.sigset, std.posix.SIG.INT);
@@ -79,6 +83,10 @@ pub fn on(self: *SigHandler, func: anytype, args: std.meta.ArgsTuple(@TypeOf(fun
 }
 
 fn sighandle(self: *SigHandler) noreturn {
+    if (comptime !is_posix) {
+        while (true) std.time.sleep(std.time.ns_per_s);
+    }
+
     while (true) {
         var sig: c_int = 0;
 

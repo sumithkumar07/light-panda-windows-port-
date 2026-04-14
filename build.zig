@@ -36,11 +36,15 @@ const Build = blk: {
 };
 
 pub fn build(b: *Build) !void {
-    const target = b.standardTargetOptions(.{});
+    var target = b.standardTargetOptions(.{});
+    if (target.result.os.tag == .windows) {
+        target.result.abi = .msvc;
+    }
     const optimize = b.standardOptimizeOption(.{});
 
     const prebuilt_v8_path = b.option([]const u8, "prebuilt_v8_path", "Path to prebuilt libc_v8.a");
     const snapshot_path = b.option([]const u8, "snapshot_path", "Path to v8 snapshot");
+    const cache_root = b.option([]const u8, "cache_root", "Root directory for the V8 and depot_tools cache") orelse b.pathFromRoot(".lp-cache");
 
     const version = resolveVersion(b);
     var stdout = std.fs.File.stdout().writer(&.{});
@@ -64,7 +68,7 @@ pub fn build(b: *Build) !void {
             .target = target,
             .optimize = optimize,
             .link_libc = true,
-            .link_libcpp = true,
+            .link_libcpp = target.result.os.tag != .windows,
             .sanitize_c = enable_csan,
             .sanitize_thread = enable_tsan,
         });
@@ -82,7 +86,7 @@ pub fn build(b: *Build) !void {
         // Set default behavior
         b.default_step.dependOn(fmt_step);
 
-        try linkV8(b, mod, enable_asan, enable_tsan, prebuilt_v8_path);
+        try linkV8(b, mod, enable_asan, enable_tsan, prebuilt_v8_path, cache_root);
         try linkCurl(b, mod, enable_tsan);
         try linkHtml5Ever(b, mod);
 
@@ -96,6 +100,7 @@ pub fn build(b: *Build) !void {
         .name = "lightpanda_check",
         .root_module = lightpanda_module,
     });
+    check_lib.bundle_compiler_rt = false;
     check.dependOn(&check_lib.step);
 
     {
@@ -107,6 +112,8 @@ pub fn build(b: *Build) !void {
                 .root_source_file = b.path("src/main.zig"),
                 .target = target,
                 .optimize = optimize,
+                .link_libc = true,
+                .link_libcpp = target.result.os.tag != .windows,
                 .sanitize_c = enable_csan,
                 .sanitize_thread = enable_tsan,
                 .imports = &.{
@@ -114,12 +121,19 @@ pub fn build(b: *Build) !void {
                 },
             }),
         });
+        exe.linkSystemLibrary("userenv");
+        exe.linkSystemLibrary("bcrypt");
+        exe.linkSystemLibrary("ntdll");
+        exe.linkSystemLibrary("shell32");
+        exe.linkSystemLibrary("gdi32");
+        exe.bundle_compiler_rt = true;
         b.installArtifact(exe);
 
         const exe_check = b.addLibrary(.{
             .name = "lightpanda_exe_check",
             .root_module = exe.root_module,
         });
+        exe_check.bundle_compiler_rt = false;
         check.dependOn(&exe_check.step);
 
         const run_cmd = b.addRunArtifact(exe);
@@ -144,17 +158,26 @@ pub fn build(b: *Build) !void {
                 .root_source_file = b.path("src/main_snapshot_creator.zig"),
                 .target = target,
                 .optimize = optimize,
+                .link_libc = true,
+                .link_libcpp = target.result.os.tag != .windows,
                 .imports = &.{
                     .{ .name = "lightpanda", .module = lightpanda_module },
                 },
             }),
         });
+        exe.linkSystemLibrary("userenv");
+        exe.linkSystemLibrary("bcrypt");
+        exe.linkSystemLibrary("ntdll");
+        exe.linkSystemLibrary("shell32");
+        exe.linkSystemLibrary("gdi32");
+        exe.bundle_compiler_rt = true;
         b.installArtifact(exe);
 
         const exe_check = b.addLibrary(.{
             .name = "snapshot_creator_check",
             .root_module = exe.root_module,
         });
+        exe_check.bundle_compiler_rt = false;
         check.dependOn(&exe_check.step);
 
         const run_cmd = b.addRunArtifact(exe);
@@ -193,12 +216,19 @@ pub fn build(b: *Build) !void {
                 },
             }),
         });
+        exe.linkSystemLibrary("userenv");
+        exe.linkSystemLibrary("bcrypt");
+        exe.linkSystemLibrary("ntdll");
+        exe.linkSystemLibrary("shell32");
+        exe.linkSystemLibrary("gdi32");
+        exe.bundle_compiler_rt = true;
         b.installArtifact(exe);
 
         const exe_check = b.addLibrary(.{
             .name = "legacy_test_check",
             .root_module = exe.root_module,
         });
+        exe_check.bundle_compiler_rt = false;
         check.dependOn(&exe_check.step);
 
         const run_cmd = b.addRunArtifact(exe);
@@ -216,6 +246,7 @@ fn linkV8(
     is_asan: bool,
     is_tsan: bool,
     prebuilt_v8_path: ?[]const u8,
+    cache_root: []const u8,
 ) !void {
     const target = mod.resolved_target.?;
 
@@ -226,10 +257,20 @@ fn linkV8(
         .is_tsan = is_tsan,
         .inspector_subtype = false,
         .v8_enable_sandbox = is_tsan,
-        .cache_root = b.pathFromRoot(".lp-cache"),
+        .cache_root = cache_root,
         .prebuilt_v8_path = prebuilt_v8_path,
     });
     mod.addImport("v8", dep.module("v8"));
+
+    if (target.result.os.tag == .windows) {
+        mod.linkSystemLibrary("winmm", .{});
+        mod.linkSystemLibrary("dbghelp", .{});
+        mod.linkSystemLibrary("advapi32", .{});
+        mod.linkSystemLibrary("shlwapi", .{});
+        mod.linkSystemLibrary("ole32", .{});
+        mod.linkSystemLibrary("oleaut32", .{});
+        mod.linkSystemLibrary("version", .{});
+    }
 }
 
 fn linkHtml5Ever(b: *Build, mod: *Build.Module) !void {
@@ -260,7 +301,9 @@ fn linkHtml5Ever(b: *Build, mod: *Build.Module) !void {
     const html5ever_step = b.step("html5ever", "Install html5ever dependency (requires cargo)");
     html5ever_step.dependOn(&exec_cargo.step);
 
-    const obj = out_dir.path(b, if (is_debug) "debug" else "release").path(b, "liblitefetch_html5ever.a");
+    const target = mod.resolved_target.?;
+    const lib_name = if (target.result.os.tag == .windows) "litefetch_html5ever.lib" else "liblitefetch_html5ever.a";
+    const obj = out_dir.path(b, if (is_debug) "debug" else "release").path(b, lib_name);
     mod.addObjectFile(obj);
 }
 
@@ -289,6 +332,13 @@ fn linkCurl(b: *Build, mod: *Build.Module, is_tsan: bool) !void {
             mod.linkFramework("CoreFoundation", .{});
             mod.linkFramework("SystemConfiguration", .{});
         },
+        .windows => {
+            mod.linkSystemLibrary("ws2_32", .{});
+            mod.linkSystemLibrary("crypt32", .{});
+            mod.linkSystemLibrary("iphlpapi", .{});
+            mod.linkSystemLibrary("advapi32", .{});
+            mod.linkSystemLibrary("user32", .{});
+        },
         else => {},
     }
 }
@@ -304,10 +354,15 @@ fn buildZlib(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Opti
     });
 
     const lib = b.addLibrary(.{ .name = "z", .root_module = mod });
+    lib.bundle_compiler_rt = false;
     lib.installHeadersDirectory(dep.path(""), "", .{});
     lib.addCSourceFiles(.{
         .root = dep.path(""),
-        .flags = &.{
+        .flags = if (target.result.os.tag == .windows) &.{
+            "-DHAVE_SYS_TYPES_H",
+            "-DHAVE_STDINT_H",
+            "-DHAVE_STDDEF_H",
+        } else &.{
             "-DHAVE_SYS_TYPES_H",
             "-DHAVE_STDINT_H",
             "-DHAVE_STDDEF_H",
@@ -337,8 +392,11 @@ fn buildBrotli(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.Op
     mod.addIncludePath(dep.path("c/include"));
 
     const brotlicmn = b.addLibrary(.{ .name = "brotlicommon", .root_module = mod });
+    brotlicmn.bundle_compiler_rt = false;
     const brotlidec = b.addLibrary(.{ .name = "brotlidec", .root_module = mod });
+    brotlidec.bundle_compiler_rt = false;
     const brotlienc = b.addLibrary(.{ .name = "brotlienc", .root_module = mod });
+    brotlienc.bundle_compiler_rt = false;
 
     brotlicmn.installHeadersDirectory(dep.path("c/include/brotli"), "brotli", .{});
     brotlicmn.addCSourceFiles(.{
@@ -380,10 +438,7 @@ fn buildBoringSsl(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin
     });
 
     const ssl = dep.artifact("ssl");
-    ssl.bundle_ubsan_rt = false;
-
     const crypto = dep.artifact("crypto");
-    crypto.bundle_ubsan_rt = false;
 
     return .{ ssl, crypto };
 }
@@ -409,17 +464,18 @@ fn buildNghttp2(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.O
     mod.addConfigHeader(config);
 
     const lib = b.addLibrary(.{ .name = "nghttp2", .root_module = mod });
+    lib.bundle_compiler_rt = false;
 
     lib.installConfigHeader(config);
     lib.installHeadersDirectory(dep.path("lib/includes/nghttp2"), "nghttp2", .{});
+    const flags: []const []const u8 = if (target.result.os.tag == .windows)
+        &.{ "-DNGHTTP2_STATICLIB", "-DHAVE_TIME_H", "-Dssize_t=__int64" }
+    else
+        &.{ "-DNGHTTP2_STATICLIB", "-DHAVE_TIME_H", "-DHAVE_ARPA_INET_H", "-DHAVE_NETINET_IN_H" };
+
     lib.addCSourceFiles(.{
         .root = dep.path("lib"),
-        .flags = &.{
-            "-DNGHTTP2_STATICLIB",
-            "-DHAVE_TIME_H",
-            "-DHAVE_ARPA_INET_H",
-            "-DHAVE_NETINET_IN_H",
-        },
+        .flags = flags,
         .files = &.{
             "sfparse.c",                 "nghttp2_alpn.c",   "nghttp2_buf.c",
             "nghttp2_callbacks.c",       "nghttp2_debug.c",  "nghttp2_extpri.c",
@@ -508,7 +564,7 @@ fn buildCurl(
         .CURL_DISABLE_TFTP = true,
         .CURL_DISABLE_WEBSOCKETS = false, // Enable WebSocket support
 
-        .ssize_t = null,
+        .ssize_t = if (is_windows) "__int64" else null,
         ._FILE_OFFSET_BITS = 64,
 
         .USE_IPV6 = true,
@@ -531,11 +587,11 @@ fn buildCurl(
 
         // headers availability
         .HAVE_ARPA_INET_H = !is_windows,
-        .HAVE_DIRENT_H = true,
+        .HAVE_DIRENT_H = !is_windows,
         .HAVE_FCNTL_H = true,
         .HAVE_IFADDRS_H = !is_windows,
         .HAVE_IO_H = is_windows,
-        .HAVE_LIBGEN_H = true,
+        .HAVE_LIBGEN_H = !is_windows,
         .HAVE_LINUX_TCP_H = is_linux and is_gnu,
         .HAVE_LOCALE_H = true,
         .HAVE_NETDB_H = !is_windows,
@@ -555,7 +611,7 @@ fn buildCurl(
         .HAVE_SYS_EVENTFD_H = is_linux or is_freebsd or is_netbsd,
         .HAVE_SYS_FILIO_H = !is_linux and !is_windows,
         .HAVE_SYS_IOCTL_H = !is_windows,
-        .HAVE_SYS_PARAM_H = true,
+        .HAVE_SYS_PARAM_H = !is_windows,
         .HAVE_SYS_POLL_H = !is_windows,
         .HAVE_SYS_RESOURCE_H = !is_windows,
         .HAVE_SYS_SELECT_H = !is_windows,
@@ -565,7 +621,7 @@ fn buildCurl(
         .HAVE_SYS_UTIME_H = is_windows,
         .HAVE_TERMIOS_H = !is_windows,
         .HAVE_TERMIO_H = is_linux,
-        .HAVE_UNISTD_H = true,
+        .HAVE_UNISTD_H = !is_windows,
         .HAVE_UTIME_H = true,
         .STDC_HEADERS = true,
 
@@ -686,6 +742,7 @@ fn buildCurl(
     curl_config.addValues(config);
 
     const lib = b.addLibrary(.{ .name = "curl", .root_module = mod });
+    lib.bundle_compiler_rt = false;
     lib.addConfigHeader(curl_config);
     lib.installHeadersDirectory(dep.path("include/curl"), "curl", .{});
     lib.addCSourceFiles(.{
@@ -695,6 +752,7 @@ fn buildCurl(
             "-DHAVE_CONFIG_H",
             "-DCURL_STATICLIB",
             "-DBUILDING_LIBCURL",
+            "-DNGHTTP2_STATICLIB",
         },
         .files = &.{
             // You can include all files from lib, libcurl uses #ifdef-guards to exclude code for disabled functions

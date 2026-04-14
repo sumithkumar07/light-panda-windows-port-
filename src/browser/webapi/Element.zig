@@ -1406,7 +1406,7 @@ pub fn format(self: *Element, writer: *std.Io.Writer) !void {
     if (self._attributes) |attributes| {
         var it = attributes.iterator();
         while (it.next()) |attr| {
-            try writer.print(" {f}", .{attr});
+            try writer.print(" {}", .{attr});
         }
     }
     try writer.writeByte('>');

@@ -322,10 +322,13 @@ pub const WsConnection = struct {
     timeout_ms: u32,
 
     pub fn init(socket: posix.socket_t, allocator: Allocator, json_version_response: []const u8, timeout_ms: u32) !WsConnection {
-        const socket_flags = try posix.fcntl(socket, posix.F.GETFL, 0);
-        const nonblocking = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
-        if (builtin.is_test == false) {
-            assert(socket_flags & nonblocking == nonblocking, "WsConnection.init blocking", .{});
+        var socket_flags: usize = 0;
+        if (comptime builtin.os.tag != .windows) {
+            socket_flags = try posix.fcntl(socket, posix.F.GETFL, 0);
+            const nonblocking = @as(u32, @bitCast(posix.O{ .NONBLOCK = true }));
+            if (builtin.is_test == false) {
+                assert(socket_flags & nonblocking == nonblocking, "WsConnection.init blocking", .{});
+            }
         }
 
         var reader = try Reader(true).init(allocator);
@@ -354,9 +357,14 @@ pub const WsConnection = struct {
         defer if (changed_to_blocking) {
             // We had to change our socket to blocking me to get our write out
             // We need to change it back to non-blocking.
-            _ = posix.fcntl(self.socket, posix.F.SETFL, self.socket_flags) catch |err| {
-                log.err(.app, "ws restore nonblocking", .{ .err = err });
-            };
+            if (comptime builtin.os.tag != .windows) {
+                _ = posix.fcntl(self.socket, posix.F.SETFL, self.socket_flags) catch |err| {
+                    log.err(.app, "ws restore nonblocking", .{ .err = err });
+                };
+            } else {
+                var mode: u32 = 1;
+                _ = std.os.windows.ws2_32.ioctlsocket(self.socket, std.os.windows.ws2_32.FIONBIO, &mode);
+            }
         };
 
         LOOP: while (pos < data.len) {
@@ -372,7 +380,14 @@ pub const WsConnection = struct {
                     // this should virtually never happen.
                     assert(changed_to_blocking == false, "WsConnection.double block", .{});
                     changed_to_blocking = true;
-                    _ = try posix.fcntl(self.socket, posix.F.SETFL, self.socket_flags & ~@as(u32, @bitCast(posix.O{ .NONBLOCK = true })));
+                    if (comptime builtin.os.tag != .windows) {
+                        _ = try posix.fcntl(self.socket, posix.F.SETFL, self.socket_flags & ~@as(u32, @bitCast(posix.O{ .NONBLOCK = true })));
+                    } else {
+                        var mode: u32 = 0;
+                        if (std.os.windows.ws2_32.ioctlsocket(self.socket, std.os.windows.ws2_32.FIONBIO, &mode) == std.os.windows.ws2_32.SOCKET_ERROR) {
+                            return error.SystemResources;
+                        }
+                    }
                     continue :LOOP;
                 },
                 else => return err,
@@ -595,10 +610,17 @@ pub const WsConnection = struct {
     }
 
     pub fn setBlocking(self: *WsConnection, blocking: bool) !void {
-        if (blocking) {
-            _ = try posix.fcntl(self.socket, posix.F.SETFL, self.socket_flags & ~@as(u32, @bitCast(posix.O{ .NONBLOCK = true })));
+        if (comptime builtin.os.tag != .windows) {
+            if (blocking) {
+                _ = try posix.fcntl(self.socket, posix.F.SETFL, self.socket_flags & ~@as(u32, @bitCast(posix.O{ .NONBLOCK = true })));
+            } else {
+                _ = try posix.fcntl(self.socket, posix.F.SETFL, self.socket_flags);
+            }
         } else {
-            _ = try posix.fcntl(self.socket, posix.F.SETFL, self.socket_flags);
+            var mode: u32 = if (blocking) 0 else 1;
+            if (std.os.windows.ws2_32.ioctlsocket(self.socket, std.os.windows.ws2_32.FIONBIO, &mode) == std.os.windows.ws2_32.SOCKET_ERROR) {
+                return error.SystemResources;
+            }
         }
     }
 };

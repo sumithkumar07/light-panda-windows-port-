@@ -228,7 +228,7 @@ fn logPrettyPrefix(comptime scope: Scope, level: Level, comptime msg: []const u8
 pub fn writeValue(comptime format: Format, value: anytype, writer: *std.Io.Writer) !void {
     const T = @TypeOf(value);
     if (std.meta.hasMethod(T, "format")) {
-        return writer.print("{f}", .{value});
+        return writer.print("{}", .{value});
     }
 
     switch (@typeInfo(T)) {
@@ -256,7 +256,7 @@ pub fn writeValue(comptime format: Format, value: anytype, writer: *std.Io.Write
                 .array => |arr| if (arr.child == u8) {
                     return writeString(format, value, writer);
                 },
-                else => return writer.print("{f}", .{value}),
+                else => return writer.print("{}", .{value}),
             },
             else => {},
         },

@@ -139,7 +139,8 @@ pub fn ArrayBufferRef(comptime kind: ArrayType) type {
             } else {
                 const buffer_len = size * bits / 8;
                 const backing_store = v8.v8__ArrayBuffer__NewBackingStore(isolate.handle, buffer_len).?;
-                const backing_store_ptr = v8.v8__BackingStore__TO_SHARED_PTR(backing_store);
+                var backing_store_ptr: v8.SharedPtr = undefined;
+                v8.v8__BackingStore__TO_SHARED_PTR(backing_store, &backing_store_ptr);
                 array_buffer = v8.v8__ArrayBuffer__New2(isolate.handle, &backing_store_ptr).?;
             }
 
@@ -241,7 +242,8 @@ pub fn simpleZigValueToJs(isolate: Isolate, value: anytype, comptime fail: bool,
                         const data: [*]u8 = @ptrCast(@alignCast(v8.v8__BackingStore__Data(backing_store)));
                         @memcpy(data[0..len], @as([]const u8, @ptrCast(values))[0..len]);
                     }
-                    const backing_store_ptr = v8.v8__BackingStore__TO_SHARED_PTR(backing_store);
+                    var backing_store_ptr: v8.SharedPtr = undefined;
+                    v8.v8__BackingStore__TO_SHARED_PTR(backing_store, &backing_store_ptr);
                     return @ptrCast(v8.v8__ArrayBuffer__New2(isolate.handle, &backing_store_ptr).?);
                 },
                 // zig fmt: off
@@ -267,7 +269,8 @@ pub fn simpleZigValueToJs(isolate: Isolate, value: anytype, comptime fail: bool,
                         const backing_store = v8.v8__ArrayBuffer__NewBackingStore(isolate.handle, buffer_len).?;
                         const data: [*]u8 = @ptrCast(@alignCast(v8.v8__BackingStore__Data(backing_store)));
                         @memcpy(data[0..buffer_len], @as([]const u8, @ptrCast(values))[0..buffer_len]);
-                        const backing_store_ptr = v8.v8__BackingStore__TO_SHARED_PTR(backing_store);
+                        var backing_store_ptr: v8.SharedPtr = undefined;
+                        v8.v8__BackingStore__TO_SHARED_PTR(backing_store, &backing_store_ptr);
                         array_buffer = v8.v8__ArrayBuffer__New2(isolate.handle, &backing_store_ptr).?;
                     }
 

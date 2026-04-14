@@ -255,7 +255,8 @@ pub fn create() !Snapshot {
         v8.v8__SnapshotCreator__setDefaultContext(snapshot_creator, context);
     }
 
-    const blob = v8.v8__SnapshotCreator__createBlob(snapshot_creator, v8.kKeep);
+    var blob: v8.StartupData = undefined;
+    v8.v8__SnapshotCreator__createBlob(snapshot_creator, v8.kKeep, &blob);
 
     return .{
         .owns_data = true,
@@ -662,5 +663,5 @@ fn illegalConstructorCallback(raw_info: ?*const v8.FunctionCallbackInfo) callcon
     _ = v8.v8__Isolate__ThrowException(isolate, js_exception);
     var return_value: v8.ReturnValue = undefined;
     v8.v8__FunctionCallbackInfo__GetReturnValue(raw_info, &return_value);
-    v8.v8__ReturnValue__Set(return_value, js_exception);
+    v8.v8__ReturnValue__Set(&return_value, js_exception);
 }

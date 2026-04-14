@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const lp = @import("lightpanda");
+const builtin = @import("builtin");
 const log = @import("../../log.zig");
 
 const js = @import("js.zig");
@@ -299,7 +300,7 @@ pub fn module(self: *Context, comptime want_result: bool, local: *const js.Local
                         // is a no-op, and the second evaluation returns the same
                         // promise.
                         const mod = local.toLocal(cache_mod);
-                        if (mod.getStatus() == .kUninstantiated and try mod.instantiate(resolveModuleCallback) == false) {
+                        if (mod.getStatus() == .kUninstantiated and try mod.instantiate(@ptrCast(&resolveModuleCallback)) == false) {
                             return error.ModuleInstantiationError;
                         }
                         return self.evaluateModule(want_result, mod, url, true);
@@ -329,7 +330,7 @@ pub fn module(self: *Context, comptime want_result: bool, local: *const js.Local
 
     try self.postCompileModule(mod, owned_url, local);
 
-    if (try mod.instantiate(resolveModuleCallback) == false) {
+    if (try mod.instantiate(@ptrCast(&resolveModuleCallback)) == false) {
         return error.ModuleInstantiationError;
     }
 
@@ -475,107 +476,133 @@ fn newFunctionWithData(local: *const js.Local, comptime callback: *const fn (?*c
 // == Callbacks ==
 // Callback from V8, asking us to load a module. The "specifier" is
 // the src of the module to load.
+const is_windows = builtin.os.tag == .windows;
+
 fn resolveModuleCallback(
-    c_context: ?*const v8.Context,
-    c_specifier: ?*const v8.String,
-    import_attributes: ?*const v8.FixedArray,
-    c_referrer: ?*const v8.Module,
-) callconv(.c) ?*const v8.Module {
-    _ = import_attributes;
+    maybe_ret_ptr: if (is_windows) *?*const v8.Module else ?*const v8.Context,
+    arg1: if (is_windows) ?*const v8.Context else ?*const v8.String,
+    arg2: if (is_windows) ?*const v8.String else ?*const v8.FixedArray,
+    arg3: if (is_windows) ?*const v8.FixedArray else ?*const v8.Module,
+    arg4: if (is_windows) ?*const v8.Module else void,
+) callconv(.c) if (is_windows) void else ?*const v8.Module {
+    const c_context = if (is_windows) arg1 else maybe_ret_ptr;
+    const c_specifier = if (is_windows) arg2 else arg1;
+    const import_attributes = if (is_windows) arg3 else arg2;
+    const c_referrer = if (is_windows) arg4 else arg3;
 
-    const self = fromC(c_context.?).?;
-    const local = js.Local{
-        .ctx = self,
-        .handle = c_context.?,
-        .isolate = self.isolate,
-        .call_arena = self.call_arena,
-    };
+    const result = blk: {
+        _ = import_attributes;
 
-    const specifier = js.String.toSliceZ(.{ .local = &local, .handle = c_specifier.? }) catch |err| {
-        log.err(.js, "resolve module", .{ .err = err });
-        return null;
-    };
-    const referrer = js.Module{ .local = &local, .handle = c_referrer.? };
+        const c_context_handle = c_context orelse break :blk null;
+        const self = fromC(c_context_handle) orelse break :blk null;
+        const local = js.Local{
+            .ctx = self,
+            .handle = c_context_handle,
+            .isolate = self.isolate,
+            .call_arena = self.call_arena,
+        };
 
-    return self._resolveModuleCallback(referrer, specifier, &local) catch |err| {
-        log.err(.js, "resolve module", .{
-            .err = err,
-            .specifier = specifier,
-        });
-        return null;
-    };
-}
+        const specifier = if (c_specifier) |s| js.String.toSliceZ(.{ .local = &local, .handle = s }) catch |err| {
+            log.err(.js, "resolve module specifier", .{ .err = err });
+            break :blk null;
+        } else break :blk null;
 
-pub fn dynamicModuleCallback(
-    c_context: ?*const v8.Context,
-    host_defined_options: ?*const v8.Data,
-    resource_name: ?*const v8.Value,
-    v8_specifier: ?*const v8.String,
-    import_attrs: ?*const v8.FixedArray,
-) callconv(.c) ?*v8.Promise {
-    _ = host_defined_options;
-    _ = import_attrs;
+        const referrer = if (c_referrer) |r| js.Module{ .local = &local, .handle = r } else break :blk null;
 
-    const self = fromC(c_context.?).?;
-    const local = js.Local{
-        .ctx = self,
-        .handle = c_context.?,
-        .call_arena = self.call_arena,
-        .isolate = self.isolate,
-    };
-
-    const resource = blk: {
-        const resource_value = js.Value{ .handle = resource_name.?, .local = &local };
-        if (resource_value.isNullOrUndefined()) {
-            // will only be null / undefined in extreme cases (e.g. WPT tests)
-            // where you're
-            break :blk self.page.base();
-        }
-
-        break :blk js.String.toSliceZ(.{ .local = &local, .handle = resource_name.? }) catch |err| {
-            log.err(.app, "OOM", .{ .err = err, .src = "dynamicModuleCallback1" });
-            return @constCast(local.rejectPromise(.{ .generic_error = "Out of memory" }).handle);
+        break :blk self._resolveModuleCallback(referrer, specifier, &local) catch |err| {
+            log.err(.js, "resolve module", .{
+                .err = err,
+                .specifier = specifier,
+            });
+            break :blk null;
         };
     };
 
-    const specifier = js.String.toSliceZ(.{ .local = &local, .handle = v8_specifier.? }) catch |err| {
-        log.err(.app, "OOM", .{ .err = err, .src = "dynamicModuleCallback2" });
-        return @constCast(local.rejectPromise(.{ .generic_error = "Out of memory" }).handle);
+    if (is_windows) {
+        maybe_ret_ptr.* = result;
+    } else {
+        return result;
+    }
+}
+
+pub fn dynamicModuleCallback(
+    maybe_ret_ptr: if (is_windows) *?*v8.Promise else ?*const v8.Context,
+    arg1: if (is_windows) ?*const v8.Context else ?*const v8.Data,
+    arg2: if (is_windows) ?*const v8.Data else ?*const v8.Value,
+    arg3: if (is_windows) ?*const v8.Value else ?*const v8.String,
+    arg4: if (is_windows) ?*const v8.String else ?*const v8.FixedArray,
+    arg5: if (is_windows) ?*const v8.FixedArray else void,
+) callconv(.c) if (is_windows) void else ?*v8.Promise {
+    const c_context = if (is_windows) arg1 else maybe_ret_ptr;
+    const host_defined_options = if (is_windows) arg2 else arg1;
+    const resource_name = if (is_windows) arg3 else arg2;
+    const v8_specifier = if (is_windows) arg4 else arg3;
+    const import_attrs = if (is_windows) arg5 else arg4;
+
+    const result = blk: {
+        _ = host_defined_options;
+        _ = import_attrs;
+
+        const c_context_handle = c_context orelse break :blk null;
+        const self = fromC(c_context_handle) orelse break :blk null;
+        const local = js.Local{
+            .ctx = self,
+            .handle = c_context_handle,
+            .call_arena = self.call_arena,
+            .isolate = self.isolate,
+        };
+
+        const resource = if (resource_name) |rn| js.String.toSliceZ(.{ .local = &local, .handle = @ptrCast(rn) }) catch |err| {
+            log.err(.app, "OOM", .{ .err = err, .src = "dynamicModuleCallback1" });
+            break :blk @constCast(local.rejectPromise(.{ .generic_error = "Out of memory" }).handle);
+        } else self.page.base();
+
+        const specifier = if (v8_specifier) |s| js.String.toSliceZ(.{ .local = &local, .handle = s }) catch |err| {
+            log.err(.app, "OOM", .{ .err = err, .src = "dynamicModuleCallback2" });
+            break :blk @constCast(local.rejectPromise(.{ .generic_error = "Out of memory" }).handle);
+        } else {
+            break :blk @constCast(local.rejectPromise(.{ .generic_error = "Missing specifier" }).handle);
+        };
+
+        const normalized_specifier = self.script_manager.?.resolveSpecifier(
+            self.arena,
+            resource,
+            specifier,
+        ) catch |err| {
+            log.err(.app, "OOM", .{ .err = err, .src = "dynamicModuleCallback3" });
+            break :blk @constCast(local.rejectPromise(.{ .generic_error = "Out of memory" }).handle);
+        };
+
+        const promise = self._dynamicModuleCallback(normalized_specifier, resource, &local) catch |err| {
+            log.err(.js, "dynamic module callback", .{ .err = err });
+            break :blk @constCast(local.rejectPromise(.{ .generic_error = "Internal error" }).handle);
+        };
+        break :blk @constCast(promise.handle);
     };
 
-    const normalized_specifier = self.script_manager.?.resolveSpecifier(
-        self.arena, // might need to survive until the module is loaded
-        resource,
-        specifier,
-    ) catch |err| {
-        log.err(.app, "OOM", .{ .err = err, .src = "dynamicModuleCallback3" });
-        return @constCast(local.rejectPromise(.{ .generic_error = "Out of memory" }).handle);
-    };
-
-    const promise = self._dynamicModuleCallback(normalized_specifier, resource, &local) catch |err| blk: {
-        log.err(.js, "dynamic module callback", .{
-            .err = err,
-        });
-        break :blk local.rejectPromise(.{ .generic_error = "Out of memory" });
-    };
-    return @constCast(promise.handle);
+    if (is_windows) {
+        maybe_ret_ptr.* = @constCast(result);
+    } else {
+        return @constCast(result);
+    }
 }
 
 pub fn metaObjectCallback(c_context: ?*v8.Context, c_module: ?*v8.Module, c_meta: ?*v8.Value) callconv(.c) void {
-    // @HandleScope  implement this without a fat context/local..
-    const self = fromC(c_context.?).?;
+    const c_context_handle = c_context orelse return;
+    const self = fromC(c_context_handle) orelse return;
     var local = js.Local{
         .ctx = self,
-        .handle = c_context.?,
+        .handle = c_context_handle,
         .isolate = self.isolate,
         .call_arena = self.call_arena,
     };
 
-    const m = js.Module{ .local = &local, .handle = c_module.? };
-    const meta = js.Object{ .local = &local, .handle = @ptrCast(c_meta.?) };
+    const m_handle = c_module orelse return;
+    const m = js.Module{ .local = &local, .handle = m_handle };
+    const meta_handle = c_meta orelse return;
+    const meta = js.Object{ .local = &local, .handle = @ptrCast(meta_handle) };
 
     const url = self.module_identifier.get(m.getIdentityHash()) orelse {
-        // Shouldn't be possible.
         log.err(.js, "import meta", .{ .err = error.UnknownModuleReferrer });
         return;
     };
@@ -719,7 +746,7 @@ fn _dynamicModuleCallback(self: *Context, specifier: [:0]const u8, referrer: []c
         } else {
             // the module was loaded, but not evaluated, we _have_ to evaluate it now
             if (status == .kUninstantiated) {
-                if (try mod.instantiate(resolveModuleCallback) == false) {
+                if (try mod.instantiate(@ptrCast(&resolveModuleCallback)) == false) {
                     _ = resolver.reject("module instantiation", local.newString("Module instantiation failed"));
                     return promise;
                 }

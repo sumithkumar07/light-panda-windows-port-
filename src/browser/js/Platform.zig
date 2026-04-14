@@ -15,15 +15,29 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
+const std = @import("std");
 
 const js = @import("js.zig");
-const v8 = js.v8;
+const v8_mod = @import("v8");
+const v8 = v8_mod.c;
 
 const Platform = @This();
 handle: *v8.Platform,
 
 pub fn init() !Platform {
-    if (v8.v8__V8__InitializeICU() == false) {
+    const icu_path = if (@import("builtin").os.tag == .windows) blk: {
+        var buffer: [std.fs.max_path_bytes]u8 = undefined;
+        const exe_dir = std.fs.selfExeDirPath(&buffer) catch break :blk null;
+        break :blk std.fs.path.joinZ(std.heap.c_allocator, &.{ exe_dir, "icudtl.dat" }) catch null;
+    } else null;
+
+    const initialized = if (icu_path) |p| blk: {
+        const ok = v8_mod.initV8ICUWithPath(p);
+        std.heap.c_allocator.free(p);
+        break :blk ok;
+    } else v8_mod.initV8ICU();
+
+    if (!initialized) {
         return error.FailedToInitializeICU;
     }
     // 0 - threadpool size, 0 == let v8 decide

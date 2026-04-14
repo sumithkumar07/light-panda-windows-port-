@@ -821,7 +821,7 @@ fn perform(self: *Client, timeout_ms: c_int) anyerror!PerformStatus {
     var status = PerformStatus.normal;
     if (self.cdp_client) |cdp_client| {
         var wait_fds = [_]http.WaitFd{.{
-            .fd = cdp_client.socket,
+            .fd = if (builtin.os.tag == .windows) @intFromPtr(cdp_client.socket) else cdp_client.socket,
             .events = .{ .pollin = true },
             .revents = .{},
         }};
